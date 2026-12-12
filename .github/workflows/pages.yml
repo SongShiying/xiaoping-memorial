@@ -1,0 +1,71 @@
+name: Publish Xiaoping Memorial
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published release tag containing xiaoping-pages.zip
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 from the local publication package
+        required: true
+        type: string
+
+concurrency:
+  group: xiaoping-pages
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download the selected release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern xiaoping-pages.zip --output xiaoping-pages.zip
+      - name: Verify the approved ZIP and unpack the public site
+        env:
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          [[ "$EXPECTED_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED_SHA256" xiaoping-pages.zip | sha256sum --check
+          python - <<'PY'
+          import json, stat, zipfile
+          from pathlib import PurePosixPath
+          with zipfile.ZipFile("xiaoping-pages.zip") as bundle:
+              entries = bundle.infolist()
+              assert sum(entry.file_size for entry in entries) < 1_000_000_000
+              fixed = {".nojekyll", "index.html", "style.css", "reader.js", "local-tools.js",
+                       "data/library.json", "vendor/photoswipe/LICENSE", "vendor/photoswipe/photoswipe.css",
+                       "vendor/photoswipe/photoswipe.umd.min.js"}
+              for entry in entries:
+                  path = PurePosixPath(entry.filename)
+                  assert not path.is_absolute() and ".." not in path.parts and not stat.S_ISLNK(entry.external_attr >> 16)
+                  assert entry.filename in fixed or (len(path.parts) == 2 and path.parts[0] == "media")
+              data = json.loads(bundle.read("data/library.json"))
+              assert data.get("schemaVersion") == 1 and data.get("publicSite") is True
+              assert data["articles"] and all(row.get("visibility") == "\u516c\u5f00" for row in data["articles"])
+              bundle.extractall("site")
+          PY
+      - name: Package website for GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish site
+        id: deployment
+        uses: actions/deploy-pages@v4
