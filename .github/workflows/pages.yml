@@ -1,13 +1,13 @@
-name: Publish Xiaoping Memorial
+name: Publish encrypted Xiaoping Memorial
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Published release tag containing xiaoping-pages.zip
+        description: Published release tag containing xiaoping-protected.zip
         required: true
         type: string
       sha256:
-        description: SHA-256 from the local publication package
+        description: SHA-256 from the encrypted publication package
         required: true
         type: string
 
@@ -21,38 +21,40 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Download the selected release asset
+      - name: Download the encrypted release asset
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           [[ "$RELEASE_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern xiaoping-pages.zip --output xiaoping-pages.zip
-      - name: Verify the approved ZIP and unpack the public site
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern xiaoping-protected.zip --output xiaoping-protected.zip
+      - name: Verify the encrypted release and unpack the site
         env:
           EXPECTED_SHA256: ${{ inputs.sha256 }}
         run: |
           [[ "$EXPECTED_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]
-          printf '%s  %s\n' "$EXPECTED_SHA256" xiaoping-pages.zip | sha256sum --check
+          printf '%s  %s\n' "$EXPECTED_SHA256" xiaoping-protected.zip | sha256sum --check
           python - <<'PY'
-          import json, stat, zipfile
-          from pathlib import PurePosixPath
-          with zipfile.ZipFile("xiaoping-pages.zip") as bundle:
+          import re, stat, zipfile
+          fixed = {".nojekyll", "index.html", "style.css", "reader.js", "local-tools.js",
+                   "vault-unlock.js", "vault-worker.js", "vault/salt.bin", "vault/catalog.bin",
+                   "vendor/photoswipe/LICENSE", "vendor/photoswipe/photoswipe.css",
+                   "vendor/photoswipe/photoswipe.umd.min.js"}
+          with zipfile.ZipFile("xiaoping-protected.zip") as bundle:
               entries = bundle.infolist()
+              names = [entry.filename for entry in entries]
+              assert len(set(names)) == len(names)
               assert sum(entry.file_size for entry in entries) < 1_000_000_000
-              fixed = {".nojekyll", "index.html", "style.css", "reader.js", "local-tools.js",
-                       "data/library.json", "vendor/photoswipe/LICENSE", "vendor/photoswipe/photoswipe.css",
-                       "vendor/photoswipe/photoswipe.umd.min.js"}
+              assert fixed <= set(names)
               for entry in entries:
-                  path = PurePosixPath(entry.filename)
-                  assert not path.is_absolute() and ".." not in path.parts and not stat.S_ISLNK(entry.external_attr >> 16)
-                  assert entry.filename in fixed or (len(path.parts) == 2 and path.parts[0] == "media")
-              data = json.loads(bundle.read("data/library.json"))
-              assert data.get("schemaVersion") == 1 and data.get("publicSite") is True
-              assert data["articles"] and all(row.get("visibility") == "\u516c\u5f00" for row in data["articles"])
+                  assert not stat.S_ISLNK(entry.external_attr >> 16)
+                  assert entry.filename in fixed or re.fullmatch(r"vault/[0-9a-f]{48}\.bin", entry.filename)
+              assert bundle.getinfo("vault/salt.bin").file_size == 32
+              assert bundle.getinfo("vault/catalog.bin").file_size > 28
+              assert b'vault-unlock.js' in bundle.read("index.html")
               bundle.extractall("site")
           PY
-      - name: Package website for GitHub Pages
+      - name: Package encrypted files for GitHub Pages
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
